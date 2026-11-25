@@ -1,4 +1,4 @@
-"""Build TTS-ready Anki decks (.apkg) from WaniKani vocabulary sentence records."""
+"""Build multi-subdeck Anki packages (.apkg) for WaniKani Kanji, Vocabulary, and Sentences."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import time
 from typing import Any
 import zipfile
 
-from wanikani_exporter.models import VocabSentenceRecord
+from wanikani_exporter.models import KanjiRecord, VocabRecord, VocabSentenceRecord
 
 try:
     import genanki  # type: ignore[import-not-found]
@@ -22,8 +22,41 @@ except ImportError:
 
 
 WANIKANI_SENTENCE_MODEL_ID = 1607392319
+WANIKANI_KANJI_MODEL_ID = 1607392320
+WANIKANI_VOCAB_MODEL_ID = 1607392321
 WANIKANI_BASE_DECK_ID = 2059400110
+
+WANIKANI_KANJI_MODEL_NAME = "WaniKani Kanji"
+WANIKANI_VOCAB_MODEL_NAME = "WaniKani Vocabulary"
 WANIKANI_MODEL_NAME = "WaniKani Context Sentence"
+
+KANJI_MODEL_FIELDS: list[str] = [
+    "KanjiID",
+    "Kanji",
+    "Level",
+    "PrimaryMeaning",
+    "AlternateMeanings",
+    "MainReading",
+    "AdditionalAcceptedReadings",
+    "AcceptedReadings",
+    "OnReadings",
+    "KunReadings",
+    "KanjiAudio",
+    "DocumentURL",
+]
+
+VOCAB_MODEL_FIELDS: list[str] = [
+    "VocabID",
+    "Vocabulary",
+    "Level",
+    "PrimaryMeaning",
+    "AlternateMeanings",
+    "PrimaryReading",
+    "KanaReadings",
+    "PartsOfSpeech",
+    "VocabAudio",
+    "DocumentURL",
+]
 
 MODEL_FIELDS: list[str] = [
     "SentenceID",
@@ -39,23 +72,110 @@ MODEL_FIELDS: list[str] = [
     "DocumentURL",
 ]
 
-FRONT_TEMPLATE = """\
+KANJI_FRONT_TEMPLATE = """\
 <div class="wk-card">
-  <div class="wk-badge">WaniKani Level {{Level}}</div>
-  <div class="sentence-ja">{{SentenceJAHighlighted}}</div>
+  <div class="wk-badge wk-badge-kanji">WaniKani Level {{Level}}</div>
+  <div class="kanji-character">{{Kanji}}</div>
 </div>
 """
 
-BACK_TEMPLATE = """\
+KANJI_BACK_TEMPLATE = """\
 {{FrontSide}}
 
 <hr id="answer">
 
 <div class="wk-card wk-back">
+  <div class="primary-meaning">{{PrimaryMeaning}}</div>
+  {{#AcceptedReadings}}
+  <div class="primary-reading">{{AcceptedReadings}}</div>
+  {{/AcceptedReadings}}
+
+  {{#KanjiAudio}}
+  <div class="kanji-audio">{{KanjiAudio}}</div>
+  {{/KanjiAudio}}
+
+  <div class="kanji-box">
+    {{#AlternateMeanings}}
+    <div class="box-row"><strong>Alternate Meanings:</strong> {{AlternateMeanings}}</div>
+    {{/AlternateMeanings}}
+    {{#OnReadings}}
+    <div class="box-row"><strong>On'yomi:</strong> {{OnReadings}}</div>
+    {{/OnReadings}}
+    {{#KunReadings}}
+    <div class="box-row"><strong>Kun'yomi:</strong> {{KunReadings}}</div>
+    {{/KunReadings}}
+    {{#DocumentURL}}
+    <div class="vocab-link kanji-link">
+      <a href="{{DocumentURL}}" target="_blank" rel="noopener noreferrer">View on WaniKani</a>
+    </div>
+    {{/DocumentURL}}
+  </div>
+</div>
+"""
+
+VOCAB_FRONT_TEMPLATE = """\
+<div class="wk-card">
+  <div class="wk-badge">WaniKani Level {{Level}}</div>
+  <div class="vocab-word">{{Vocabulary}}</div>
+</div>
+"""
+
+VOCAB_BACK_TEMPLATE = """\
+{{FrontSide}}
+
+<hr id="answer">
+
+<div class="wk-card wk-back">
+  <div class="primary-meaning">{{PrimaryMeaning}}</div>
+  {{#PrimaryReading}}
+  <div class="primary-reading">{{PrimaryReading}}</div>
+  {{/PrimaryReading}}
+
+  {{#VocabAudio}}
+  <div class="vocab-audio">{{VocabAudio}}</div>
+  {{/VocabAudio}}
+
+  <div class="vocab-box">
+    {{#AlternateMeanings}}
+    <div class="box-row"><strong>Alternate Meanings:</strong> {{AlternateMeanings}}</div>
+    {{/AlternateMeanings}}
+    {{#KanaReadings}}
+    <div class="box-row"><strong>Kana Reading:</strong> {{KanaReadings}}</div>
+    {{/KanaReadings}}
+    {{#PartsOfSpeech}}
+    <div class="box-row"><strong>Part of speech:</strong> {{PartsOfSpeech}}</div>
+    {{/PartsOfSpeech}}
+    {{#DocumentURL}}
+    <div class="vocab-link">
+      <a href="{{DocumentURL}}" target="_blank" rel="noopener noreferrer">View on WaniKani</a>
+    </div>
+    {{/DocumentURL}}
+  </div>
+</div>
+"""
+
+# Sentences Front plays SentenceAudio for listening focus.
+FRONT_TEMPLATE = """\
+<div class="wk-card">
+  <div class="wk-badge">WaniKani Level {{Level}}</div>
   {{#SentenceAudio}}
   <div class="sentence-audio">{{SentenceAudio}}</div>
   {{/SentenceAudio}}
+  <div class="sentence-ja">{{SentenceJAHighlighted}}</div>
+</div>
+"""
 
+# Sentences Back renders the header/sentence without {{FrontSide}} so Anki
+# does not auto-replay the Front audio a second time when flipping the card.
+BACK_TEMPLATE = """\
+<div class="wk-card">
+  <div class="wk-badge">WaniKani Level {{Level}}</div>
+  <div class="sentence-ja">{{SentenceJAHighlighted}}</div>
+</div>
+
+<hr id="answer">
+
+<div class="wk-card wk-back">
   <div class="sentence-en">{{SentenceEN}}</div>
 
   <div class="vocab-box">
@@ -110,6 +230,46 @@ CARD_CSS = """\
   margin-bottom: 18px;
 }
 
+.wk-badge-kanji {
+  background-color: #ec4899;
+}
+
+.kanji-character {
+  font-size: 72px;
+  line-height: 1.2;
+  font-weight: 500;
+  margin: 12px 0;
+}
+
+.vocab-word {
+  font-size: 48px;
+  line-height: 1.3;
+  font-weight: 500;
+  margin: 12px 0;
+}
+
+.primary-meaning {
+  font-size: 28px;
+  font-weight: 700;
+  color: #111827;
+  margin: 10px 0 6px 0;
+}
+
+.nightMode .primary-meaning {
+  color: #f9fafb;
+}
+
+.primary-reading {
+  font-size: 24px;
+  font-weight: 600;
+  color: #4b5563;
+  margin: 4px 0 14px 0;
+}
+
+.nightMode .primary-reading {
+  color: #d1d5db;
+}
+
 .sentence-ja {
   font-size: 28px;
   line-height: 1.5;
@@ -127,8 +287,10 @@ CARD_CSS = """\
   color: #c084fc;
 }
 
-.sentence-audio {
-  margin: 10px 0;
+.sentence-audio,
+.kanji-audio,
+.vocab-audio {
+  margin: 10px 0 16px 0;
 }
 
 .sentence-en {
@@ -141,7 +303,8 @@ CARD_CSS = """\
   color: #d1d5db;
 }
 
-.vocab-box {
+.vocab-box,
+.kanji-box {
   text-align: left;
   background: #ffffff;
   border: 1px solid #e5e7eb;
@@ -149,12 +312,30 @@ CARD_CSS = """\
   border-radius: 8px;
   padding: 14px 18px;
   font-size: 16px;
+  margin-top: 16px;
 }
 
-.nightMode .vocab-box {
+.kanji-box {
+  border-left-color: #ec4899;
+}
+
+.nightMode .vocab-box,
+.nightMode .kanji-box {
   background: #1f2937;
   border-color: #374151;
   border-left-color: #c084fc;
+}
+
+.nightMode .kanji-box {
+  border-left-color: #f472b6;
+}
+
+.box-row {
+  margin-top: 6px;
+}
+
+.box-row:first-child {
+  margin-top: 0;
 }
 
 .vocab-header {
@@ -191,6 +372,14 @@ CARD_CSS = """\
 
 .nightMode .vocab-link a {
   color: #c084fc;
+}
+
+.kanji-link a {
+  color: #db2777;
+}
+
+.nightMode .kanji-link a {
+  color: #f472b6;
 }
 """
 
@@ -229,6 +418,78 @@ def deterministic_deck_id(deck_name: str) -> int:
     return (int.from_bytes(digest[:4], byteorder="big") & 0x7FFFFFFF) or 1
 
 
+def _sanitize_pos_tag(pos: str) -> str:
+    return re.sub(r"\s+", "_", pos.strip())
+
+
+def build_kanji_note_fields(record: KanjiRecord) -> list[str]:
+    """Build the 12 ordered Anki Note field values for a `KanjiRecord`."""
+    return [
+        record.kanji_id,
+        html.escape(record.characters),
+        str(record.level),
+        html.escape(record.primary_meaning),
+        html.escape(", ".join(record.alternate_meanings)),
+        html.escape(record.main_reading),
+        html.escape(", ".join(record.additional_accepted_readings)),
+        html.escape(", ".join(record.accepted_readings)),
+        html.escape(", ".join(record.onyomi_readings)),
+        html.escape(", ".join(record.kunyomi_readings)),
+        record.kanji_audio,
+        record.document_url,
+    ]
+
+
+def build_kanji_note_tags(record: KanjiRecord) -> list[str]:
+    """Build the Anki tags list for a `KanjiRecord`."""
+    tags = [
+        "wanikani_kanji",
+        "kanji",
+        f"wk::level::{record.level:02d}",
+    ]
+    srs_name = record.srs_stage_name()
+    if srs_name:
+        tags.append(f"wk::srs::{srs_name}")
+    return tags
+
+
+def build_vocab_note_fields(record: VocabRecord) -> list[str]:
+    """Build the 10 ordered Anki Note field values for a `VocabRecord`."""
+    readings_str = (
+        ", ".join(record.all_readings) if record.all_readings else record.primary_reading
+    )
+    return [
+        record.vocab_id,
+        html.escape(record.characters),
+        str(record.level),
+        html.escape(record.primary_meaning),
+        html.escape(", ".join(record.alternate_meanings)),
+        html.escape(record.primary_reading),
+        html.escape(readings_str),
+        html.escape(", ".join(record.parts_of_speech)),
+        record.vocab_audio,
+        record.document_url,
+    ]
+
+
+def build_vocab_note_tags(record: VocabRecord) -> list[str]:
+    """Build the Anki tags list for a `VocabRecord`."""
+    tags = [
+        "wanikani_vocabulary",
+        f"wk::level::{record.level:02d}",
+    ]
+    srs_name = record.srs_stage_name()
+    if srs_name:
+        tags.append(f"wk::srs::{srs_name}")
+
+    for pos in record.parts_of_speech:
+        pos_tag = _sanitize_pos_tag(pos)
+        if pos_tag and pos_tag not in tags:
+            tags.append(pos_tag)
+
+    return tags
+
+
 def build_note_fields(
     record: VocabSentenceRecord,
     highlight_vocab: bool = True,
@@ -238,8 +499,12 @@ def build_note_fields(
     Note: `SentenceJA` is always kept strictly plain text (no HTML markup) so that
     future TTS tools can consume it cleanly.
     """
-    readings_str = ", ".join(record.all_readings) if record.all_readings else record.primary_reading
-    meanings_str = ", ".join(record.all_meanings) if record.all_meanings else record.primary_meaning
+    readings_str = (
+        ", ".join(record.all_readings) if record.all_readings else record.primary_reading
+    )
+    meanings_str = (
+        ", ".join(record.all_meanings) if record.all_meanings else record.primary_meaning
+    )
     pos_str = ", ".join(record.parts_of_speech)
 
     return [
@@ -261,96 +526,222 @@ def build_note_tags(record: VocabSentenceRecord) -> list[str]:
     """Build the Anki tags list for a `VocabSentenceRecord`."""
     tags = [
         "wanikani",
+        "wanikani_sentences",
         f"wk::level::{record.level:02d}",
     ]
     srs_name = record.srs_stage_name()
     if srs_name:
         tags.append(f"wk::srs::{srs_name}")
+
+    for pos in record.parts_of_speech:
+        pos_tag = _sanitize_pos_tag(pos)
+        if pos_tag and pos_tag not in tags:
+            tags.append(pos_tag)
+
     return tags
 
 
-def extract_media_filenames(records: list[VocabSentenceRecord], media_dir: Path | None) -> list[Path]:
-    """Find existing audio files in `media_dir` referenced by `[sound:...]` tags."""
-    if media_dir is None or not media_dir.exists():
+def extract_media_filenames(
+    records: list[VocabSentenceRecord],
+    media_dir: Path | None,
+) -> list[Path]:
+    """Backwards-compatible helper to find sentence audio files in `media_dir`."""
+    return collect_media_files(
+        audio_tags=[r.sentence_audio for r in records if r.sentence_audio],
+        search_dirs=[media_dir] if media_dir else [],
+    )
+
+
+def collect_media_files(
+    audio_tags: list[str],
+    search_dirs: list[Path | None],
+) -> list[Path]:
+    """Resolve `[sound:...]` audio tags against one or more local directories."""
+    valid_dirs = [d for d in search_dirs if d is not None and d.exists()]
+    if not valid_dirs:
         return []
 
     found_paths: list[Path] = []
     seen: set[str] = set()
-    for record in records:
-        if not record.sentence_audio:
+    for tag_str in audio_tags:
+        if not tag_str:
             continue
-        for match in SOUND_TAG_RE.findall(record.sentence_audio):
+        for match in SOUND_TAG_RE.findall(tag_str):
             filename = Path(match).name
             if filename in seen:
                 continue
-            candidate = media_dir / filename
-            if candidate.is_file():
-                seen.add(filename)
-                found_paths.append(candidate)
+            for directory in valid_dirs:
+                candidate = directory / filename
+                if candidate.is_file():
+                    seen.add(filename)
+                    found_paths.append(candidate)
+                    break
     return found_paths
 
 
+def _prepare_note_items(
+    kanji_records: list[KanjiRecord],
+    vocab_records: list[VocabRecord],
+    sentence_records: list[VocabSentenceRecord],
+    deck_name: str,
+    highlight_vocab: bool,
+) -> list[dict[str, Any]]:
+    """Build a unified ordered list of note specifications across all 3 card types."""
+    items: list[dict[str, Any]] = []
+
+    for rec in kanji_records:
+        items.append(
+            {
+                "model_id": WANIKANI_KANJI_MODEL_ID,
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::Kanji",
+                "guid": deterministic_guid(rec.kanji_id),
+                "fields": build_kanji_note_fields(rec),
+                "tags": build_kanji_note_tags(rec),
+            }
+        )
+
+    for rec in vocab_records:
+        items.append(
+            {
+                "model_id": WANIKANI_VOCAB_MODEL_ID,
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::Vocabulary",
+                "guid": deterministic_guid(rec.vocab_id),
+                "fields": build_vocab_note_fields(rec),
+                "tags": build_vocab_note_tags(rec),
+            }
+        )
+
+    for rec in sentence_records:
+        items.append(
+            {
+                "model_id": WANIKANI_SENTENCE_MODEL_ID,
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::Sentences",
+                "guid": deterministic_guid(rec.sentence_id),
+                "fields": build_note_fields(rec, highlight_vocab=highlight_vocab),
+                "tags": build_note_tags(rec),
+            }
+        )
+
+    return items
+
+
 def build_anki_deck(
-    records: list[VocabSentenceRecord],
-    output_path: Path,
-    deck_name: str = "WaniKani Context Sentences",
-    group_by_level: bool = False,
+    records: list[VocabSentenceRecord] | None = None,
+    output_path: Path = Path("output/wanikani.apkg"),
+    deck_name: str = "WaniKani",
+    group_by_level: bool = True,
     highlight_vocab: bool = True,
     media_dir: Path | None = None,
+    kanji_records: list[KanjiRecord] | None = None,
+    vocab_records: list[VocabRecord] | None = None,
+    sentence_records: list[VocabSentenceRecord] | None = None,
+    vocab_audio_dir: Path | None = None,
 ) -> Path:
-    """Create an Anki `.apkg` package from a list of `VocabSentenceRecord` items."""
+    """Create an Anki `.apkg` package with Level -> {Kanji, Vocabulary, Sentences} subdecks.
+
+    Accepts `kanji_records`, `vocab_records`, and `sentence_records` (or `records` alias
+    for sentence records for backwards compatibility).
+    """
+    del group_by_level  # Level -> {Kanji, Vocabulary, Sentences} hierarchy is always enabled.
+    kanji_list = list(kanji_records or [])
+    vocab_list = list(vocab_records or [])
+    sentence_list = list(sentence_records if sentence_records is not None else (records or []))
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    media_files = extract_media_filenames(records, media_dir)
+
+    all_audio_tags = (
+        [r.kanji_audio for r in kanji_list if r.kanji_audio]
+        + [r.vocab_audio for r in vocab_list if r.vocab_audio]
+        + [r.sentence_audio for r in sentence_list if r.sentence_audio]
+    )
+    media_files = collect_media_files(
+        audio_tags=all_audio_tags,
+        search_dirs=[vocab_audio_dir, media_dir],
+    )
+
+    note_items = _prepare_note_items(
+        kanji_records=kanji_list,
+        vocab_records=vocab_list,
+        sentence_records=sentence_list,
+        deck_name=deck_name,
+        highlight_vocab=highlight_vocab,
+    )
 
     if genanki is not None:
         return _build_with_genanki(
-            records=records,
+            note_items=note_items,
             output_path=output_path,
             deck_name=deck_name,
-            group_by_level=group_by_level,
-            highlight_vocab=highlight_vocab,
             media_files=media_files,
         )
 
     return _build_with_sqlite(
-        records=records,
+        note_items=note_items,
         output_path=output_path,
         deck_name=deck_name,
-        group_by_level=group_by_level,
-        highlight_vocab=highlight_vocab,
         media_files=media_files,
     )
 
 
+def _model_specs() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": WANIKANI_KANJI_MODEL_ID,
+            "name": WANIKANI_KANJI_MODEL_NAME,
+            "fields": KANJI_MODEL_FIELDS,
+            "template_name": "Kanji Meaning & Reading",
+            "qfmt": KANJI_FRONT_TEMPLATE,
+            "afmt": KANJI_BACK_TEMPLATE,
+            "css": CARD_CSS,
+        },
+        {
+            "id": WANIKANI_VOCAB_MODEL_ID,
+            "name": WANIKANI_VOCAB_MODEL_NAME,
+            "fields": VOCAB_MODEL_FIELDS,
+            "template_name": "Vocabulary Meaning & Reading",
+            "qfmt": VOCAB_FRONT_TEMPLATE,
+            "afmt": VOCAB_BACK_TEMPLATE,
+            "css": CARD_CSS,
+        },
+        {
+            "id": WANIKANI_SENTENCE_MODEL_ID,
+            "name": WANIKANI_MODEL_NAME,
+            "fields": MODEL_FIELDS,
+            "template_name": "Context Sentence Listening",
+            "qfmt": FRONT_TEMPLATE,
+            "afmt": BACK_TEMPLATE,
+            "css": CARD_CSS,
+        },
+    ]
+
+
 def _build_with_genanki(
-    records: list[VocabSentenceRecord],
+    note_items: list[dict[str, Any]],
     output_path: Path,
     deck_name: str,
-    group_by_level: bool,
-    highlight_vocab: bool,
     media_files: list[Path],
 ) -> Path:
     """Build the `.apkg` package using the `genanki` library."""
-    model = genanki.Model(
-        WANIKANI_SENTENCE_MODEL_ID,
-        WANIKANI_MODEL_NAME,
-        fields=[{"name": name} for name in MODEL_FIELDS],
-        templates=[
-            {
-                "name": "Context Sentence Recognition",
-                "qfmt": FRONT_TEMPLATE,
-                "afmt": BACK_TEMPLATE,
-            }
-        ],
-        css=CARD_CSS,
-    )
+    models_by_id: dict[int, Any] = {}
+    for spec in _model_specs():
+        models_by_id[spec["id"]] = genanki.Model(
+            spec["id"],
+            spec["name"],
+            fields=[{"name": name} for name in spec["fields"]],
+            templates=[
+                {
+                    "name": spec["template_name"],
+                    "qfmt": spec["qfmt"],
+                    "afmt": spec["afmt"],
+                }
+            ],
+            css=spec["css"],
+        )
 
     decks_by_name: dict[str, Any] = {}
 
-    for record in records:
-        target_deck_name = (
-            f"{deck_name}::Level {record.level:02d}" if group_by_level else deck_name
-        )
+    for item in note_items:
+        target_deck_name = item["deck_name"]
         if target_deck_name not in decks_by_name:
             decks_by_name[target_deck_name] = genanki.Deck(
                 deterministic_deck_id(target_deck_name),
@@ -358,10 +749,10 @@ def _build_with_genanki(
             )
 
         note = genanki.Note(
-            model=model,
-            fields=build_note_fields(record, highlight_vocab=highlight_vocab),
-            tags=build_note_tags(record),
-            guid=deterministic_guid(record.sentence_id),
+            model=models_by_id[item["model_id"]],
+            fields=item["fields"],
+            tags=item["tags"],
+            guid=item["guid"],
         )
         decks_by_name[target_deck_name].add_note(note)
 
@@ -460,11 +851,9 @@ def _field_checksum(val: str) -> int:
 
 
 def _build_with_sqlite(
-    records: list[VocabSentenceRecord],
+    note_items: list[dict[str, Any]],
     output_path: Path,
     deck_name: str,
-    group_by_level: bool,
-    highlight_vocab: bool,
     media_files: list[Path],
 ) -> Path:
     """Fallback `.apkg` builder using Python's built-in `sqlite3` and `zipfile`."""
@@ -514,24 +903,26 @@ def _build_with_sqlite(
             }
         return did
 
-    if not records:
+    if not note_items:
         _ensure_deck(deck_name)
 
-    models_json = {
-        str(WANIKANI_SENTENCE_MODEL_ID): {
-            "id": WANIKANI_SENTENCE_MODEL_ID,
-            "name": WANIKANI_MODEL_NAME,
+    base_did = deterministic_deck_id(deck_name)
+    models_json: dict[str, Any] = {}
+    for spec in _model_specs():
+        models_json[str(spec["id"])] = {
+            "id": spec["id"],
+            "name": spec["name"],
             "type": 0,
             "mod": now_sec,
             "usn": -1,
             "sortf": 0,
-            "did": deterministic_deck_id(deck_name),
+            "did": base_did,
             "tmpls": [
                 {
-                    "name": "Context Sentence Recognition",
+                    "name": spec["template_name"],
                     "ord": 0,
-                    "qfmt": FRONT_TEMPLATE,
-                    "afmt": BACK_TEMPLATE,
+                    "qfmt": spec["qfmt"],
+                    "afmt": spec["afmt"],
                     "bqfmt": "",
                     "bafmt": "",
                     "did": None,
@@ -549,9 +940,9 @@ def _build_with_sqlite(
                     "size": 20,
                     "media": [],
                 }
-                for idx, field_name in enumerate(MODEL_FIELDS)
+                for idx, field_name in enumerate(spec["fields"])
             ],
-            "css": CARD_CSS,
+            "css": spec["css"],
             "latexPre": "",
             "latexPost": "",
             "latexsvg": False,
@@ -559,7 +950,6 @@ def _build_with_sqlite(
             "tags": [],
             "vers": [],
         }
-    }
 
     conf_json = {
         "nextPos": 1,
@@ -626,19 +1016,14 @@ def _build_with_sqlite(
             note_rows: list[tuple[Any, ...]] = []
             card_rows: list[tuple[Any, ...]] = []
 
-            for idx, record in enumerate(records):
-                target_deck_name = (
-                    f"{deck_name}::Level {record.level:02d}"
-                    if group_by_level
-                    else deck_name
-                )
-                did = _ensure_deck(target_deck_name)
-
-                fields = build_note_fields(record, highlight_vocab=highlight_vocab)
-                tags = build_note_tags(record)
+            for idx, item in enumerate(note_items):
+                did = _ensure_deck(item["deck_name"])
+                fields = item["fields"]
+                tags = item["tags"]
                 tags_str = " " + " ".join(tags) + " " if tags else ""
                 flds_str = "\x1f".join(fields)
-                guid = deterministic_guid(record.sentence_id)
+                guid = item["guid"]
+                model_id = item["model_id"]
                 note_id = now_ms + idx * 2 + 1
                 card_id = now_ms + idx * 2 + 2
 
@@ -646,7 +1031,7 @@ def _build_with_sqlite(
                     (
                         note_id,
                         guid,
-                        WANIKANI_SENTENCE_MODEL_ID,
+                        model_id,
                         now_sec,
                         -1,
                         tags_str,

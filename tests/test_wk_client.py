@@ -1,4 +1,4 @@
-"""Unit tests for the WaniKani API v2 client."""
+"""Unit tests for the WaniKani API v2 client and audio downloader."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock
 
+from wanikani_exporter.models import VocabRecord
 from wanikani_exporter.wk_client import (
     WaniKaniAPIError,
     WaniKaniClient,
@@ -19,10 +20,13 @@ def _mock_response(
     status_code: int = 200,
     json_data: dict | None = None,
     headers: dict[str, str] | None = None,
+    content: bytes | None = None,
 ) -> _SimpleResponse:
+    text = json.dumps(json_data or {}) if content is None else ""
     return _SimpleResponse(
         status_code=status_code,
-        text=json.dumps(json_data or {}),
+        text=text,
+        content=content if content is not None else text.encode("utf-8"),
         headers=headers or {},
     )
 
@@ -43,7 +47,7 @@ class TestWaniKaniClient(unittest.TestCase):
                 "pages": {
                     "next_url": "https://api.wanikani.com/v2/subjects?page_after_id=10"
                 },
-                "data": [{"id": 10, "data": {"level": 1, "characters": "一"}}],
+                "data": [{"id": 10, "object": "vocabulary", "data": {"level": 1, "characters": "一"}}],
             },
         )
         page2 = _mock_response(
@@ -52,7 +56,7 @@ class TestWaniKaniClient(unittest.TestCase):
                 "object": "collection",
                 "data_updated_at": "2026-01-02T00:00:00.000000Z",
                 "pages": {"next_url": None},
-                "data": [{"id": 11, "data": {"level": 1, "characters": "二"}}],
+                "data": [{"id": 11, "object": "vocabulary", "data": {"level": 1, "characters": "二"}}],
             },
         )
         session.get.side_effect = [page1, page2]
@@ -66,7 +70,6 @@ class TestWaniKaniClient(unittest.TestCase):
         self.assertEqual([item["id"] for item in items], [10, 11])
         self.assertEqual(updated_at, "2026-01-02T00:00:00.000000Z")
         self.assertEqual(session.get.call_count, 2)
-        # First request has params; second uses next_url with params=None
         self.assertEqual(
             session.get.call_args_list[0].kwargs["params"], {"types": "vocabulary"}
         )
@@ -85,7 +88,7 @@ class TestWaniKaniClient(unittest.TestCase):
             {
                 "object": "collection",
                 "pages": {"next_url": None},
-                "data": [{"id": 2467, "data": {"level": 1, "characters": "大人"}}],
+                "data": [{"id": 2467, "object": "vocabulary", "data": {"level": 1, "characters": "大人"}}],
             },
         )
         session.get.side_effect = [rate_limited, success]
@@ -110,24 +113,11 @@ class TestWaniKaniClient(unittest.TestCase):
             client.fetch_paginated("/subjects")
         self.assertEqual(ctx.exception.status_code, 401)
 
-    def test_fetch_vocabulary_subjects_uses_incremental_cache(self) -> None:
+    def test_fetch_subjects_uses_incremental_cache_and_upgrades_legacy_vocab_cache(self) -> None:
         session = MagicMock()
         session.headers = {}
-        initial_resp = _mock_response(
-            200,
-            {
-                "object": "collection",
-                "data_updated_at": "2026-01-01T00:00:00Z",
-                "pages": {"next_url": None},
-                "data": [
-                    {
-                        "id": 2467,
-                        "data": {"level": 1, "characters": "大人", "hidden_at": None},
-                    }
-                ],
-            },
-        )
-        incremental_resp = _mock_response(
+        # First call returns both kanji and vocabulary for level 1
+        kanji_and_vocab_resp = _mock_response(
             200,
             {
                 "object": "collection",
@@ -135,31 +125,75 @@ class TestWaniKaniClient(unittest.TestCase):
                 "pages": {"next_url": None},
                 "data": [
                     {
+                        "id": 440,
+                        "object": "kanji",
+                        "data": {"level": 1, "characters": "一", "hidden_at": None},
+                    },
+                    {
+                        "id": 2467,
+                        "object": "vocabulary",
+                        "data": {"level": 1, "characters": "大人", "hidden_at": None},
+                    },
+                ],
+            },
+        )
+        incremental_resp = _mock_response(
+            200,
+            {
+                "object": "collection",
+                "data_updated_at": "2026-01-06T00:00:00Z",
+                "pages": {"next_url": None},
+                "data": [
+                    {
                         "id": 2468,
+                        "object": "vocabulary",
                         "data": {"level": 1, "characters": "一人", "hidden_at": None},
                     }
                 ],
             },
         )
-        session.get.side_effect = [initial_resp, incremental_resp]
+        session.get.side_effect = [kanji_and_vocab_resp, incremental_resp]
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cache_path = Path(tmpdir) / "cache.json"
+            # Seed a legacy vocab-only cache (no subject_types key, no kanji)
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "data_updated_at": "2026-01-01T00:00:00Z",
+                        "all_levels": False,
+                        "subjects": [
+                            {
+                                "id": 2467,
+                                "object": "vocabulary",
+                                "data": {"level": 1, "characters": "大人", "hidden_at": None},
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
             client = WaniKaniClient("test-token", session=session)
-
-            first = client.fetch_vocabulary_subjects(
+            # Requesting kanji+vocabulary must NOT do updated_after because kanji wasn't cached
+            first = client.fetch_subjects(
                 levels=[1], use_cache=True, cache_path=cache_path
             )
-            self.assertEqual(len(first), 1)
-            self.assertTrue(cache_path.exists())
+            self.assertEqual(len(first), 2)
+            first_call_params = session.get.call_args_list[0].kwargs["params"]
+            self.assertNotIn("updated_after", first_call_params)
+            self.assertEqual(
+                first_call_params["types"], "kanji,vocabulary,kana_vocabulary"
+            )
 
-            second = client.fetch_vocabulary_subjects(
+            # Second call SHOULD use updated_after because kanji+vocabulary are now cached
+            second = client.fetch_subjects(
                 levels=[1], use_cache=True, cache_path=cache_path
             )
-            self.assertEqual(len(second), 2)
+            self.assertEqual(len(second), 3)
             second_call_params = session.get.call_args_list[1].kwargs["params"]
             self.assertEqual(
-                second_call_params.get("updated_after"), "2026-01-01T00:00:00Z"
+                second_call_params.get("updated_after"), "2026-01-05T00:00:00Z"
             )
 
     def test_fetch_assignments_filters_by_min_srs_stage(self) -> None:
@@ -186,8 +220,41 @@ class TestWaniKaniClient(unittest.TestCase):
         self.assertIn(2467, assignments)
         self.assertEqual(assignments[2467]["srs_stage"], 5)
         call_params = session.get.call_args.kwargs["params"]
+        self.assertEqual(call_params["subject_types"], "kanji,vocabulary,kana_vocabulary")
         self.assertEqual(call_params["srs_stages"], "5,6,7,8,9")
         self.assertEqual(call_params["unlocked"], "true")
+
+    def test_download_vocab_audios_caches_existing_files(self) -> None:
+        session = MagicMock()
+        session.headers = {}
+        session.get.return_value = _mock_response(200, content=b"ID3_FAKE_MP3")
+
+        records = [
+            VocabRecord(
+                vocab_id="wk_vocab_2467",
+                subject_id=2467,
+                characters="一",
+                level=1,
+                primary_meaning="One",
+                primary_reading="いち",
+                audio_url="https://files.wanikani.com/abc123",
+                vocab_audio="[sound:wk_vocab_2467.mp3]",
+            )
+        ]
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            audio_dir = Path(tmpdir) / "audio"
+            client = WaniKaniClient("test-token", session=session)
+
+            first_paths = client.download_vocab_audios(records, audio_dir=audio_dir)
+            self.assertEqual(len(first_paths), 1)
+            self.assertEqual(first_paths[0].read_bytes(), b"ID3_FAKE_MP3")
+            self.assertEqual(session.get.call_count, 1)
+
+            # Second call should skip downloading since the file already exists
+            second_paths = client.download_vocab_audios(records, audio_dir=audio_dir)
+            self.assertEqual(len(second_paths), 1)
+            self.assertEqual(session.get.call_count, 1)
 
 
 if __name__ == "__main__":

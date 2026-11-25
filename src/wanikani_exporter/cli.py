@@ -1,8 +1,9 @@
-"""Command-line interface for downloading WaniKani context sentences and building Anki decks."""
+"""Command-line interface for downloading WaniKani data and building multi-subdeck Anki decks."""
 
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import sys
@@ -10,14 +11,38 @@ from typing import Sequence
 
 from wanikani_exporter.anki_builder import build_anki_deck
 from wanikani_exporter.extractor import (
+    extract_kanji_records,
     extract_sentence_records,
+    extract_vocab_records,
     load_existing_audio_map,
+    load_existing_kanji_audio_map,
+    load_kanji,
     load_sentences,
+    load_vocab,
+    save_kanji_csv,
+    save_kanji_json,
     save_sentences_csv,
     save_sentences_json,
+    save_vocab_csv,
+    save_vocab_json,
 )
-from wanikani_exporter.models import VocabSentenceRecord
-from wanikani_exporter.wk_client import DEFAULT_CACHE_PATH, WaniKaniAPIError, WaniKaniClient
+from wanikani_exporter.models import KanjiRecord, VocabRecord, VocabSentenceRecord
+from wanikani_exporter.wk_client import (
+    DEFAULT_CACHE_PATH,
+    DEFAULT_SUBJECT_TYPES,
+    DEFAULT_VOCAB_AUDIO_DIR,
+    WaniKaniAPIError,
+    WaniKaniClient,
+)
+
+
+@dataclass
+class DownloadedData:
+    """Container for all three WaniKani datasets produced by `run_download`."""
+
+    kanji: list[KanjiRecord]
+    vocabulary: list[VocabRecord]
+    sentences: list[VocabSentenceRecord]
 
 
 def _load_dotenv_file(dotenv_path: Path = Path(".env")) -> None:
@@ -93,13 +118,37 @@ def _add_download_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--unlocked-only",
         action="store_true",
-        help="Only export vocabulary unlocked by the user (queries /v2/assignments).",
+        help="Only export items unlocked by the user (queries /v2/assignments).",
     )
     parser.add_argument(
         "--min-srs-stage",
         type=int,
         default=None,
-        help="Only export vocabulary at or above this SRS stage (1=Apprentice 1, 5=Guru 1, 9=Burned).",
+        help="Only export items at or above this SRS stage (1=Apprentice 1, 5=Guru 1, 9=Burned).",
+    )
+    parser.add_argument(
+        "--kanji-json-out",
+        type=Path,
+        default=Path("data/kanji.json"),
+        help="Output path for the JSON kanji list (default: data/kanji.json).",
+    )
+    parser.add_argument(
+        "--kanji-csv-out",
+        type=Path,
+        default=Path("data/kanji.csv"),
+        help="Output path for the CSV kanji list (default: data/kanji.csv).",
+    )
+    parser.add_argument(
+        "--vocab-json-out",
+        type=Path,
+        default=Path("data/vocabulary.json"),
+        help="Output path for the JSON vocabulary list (default: data/vocabulary.json).",
+    )
+    parser.add_argument(
+        "--vocab-csv-out",
+        type=Path,
+        default=Path("data/vocabulary.csv"),
+        help="Output path for the CSV vocabulary list (default: data/vocabulary.csv).",
     )
     parser.add_argument(
         "--json-out",
@@ -112,6 +161,17 @@ def _add_download_arguments(parser: argparse.ArgumentParser) -> None:
         type=Path,
         default=Path("data/sentences.csv"),
         help="Output path for the CSV sentence list (default: data/sentences.csv).",
+    )
+    parser.add_argument(
+        "--vocab-audio-dir",
+        type=Path,
+        default=DEFAULT_VOCAB_AUDIO_DIR,
+        help=f"Directory to cache downloaded vocabulary audio files (default: {DEFAULT_VOCAB_AUDIO_DIR}).",
+    )
+    parser.add_argument(
+        "--skip-audio-download",
+        action="store_true",
+        help="Skip downloading WaniKani vocabulary pronunciation audio files.",
     )
     parser.add_argument(
         "--cache-file",
@@ -128,42 +188,63 @@ def _add_download_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _add_build_deck_arguments(
     parser: argparse.ArgumentParser,
-    include_input_arg: bool = True,
+    include_input_args: bool = True,
 ) -> None:
-    if include_input_arg:
+    if include_input_args:
+        parser.add_argument(
+            "--kanji-input",
+            type=Path,
+            default=None,
+            help="Path to input kanji list (.json or .csv, default: data/kanji.json if present).",
+        )
+        parser.add_argument(
+            "--vocab-input",
+            type=Path,
+            default=None,
+            help="Path to input vocabulary list (.json or .csv, default: data/vocabulary.json if present).",
+        )
         parser.add_argument(
             "--input",
+            "--sentences-input",
+            dest="input",
             type=Path,
-            default=Path("data/sentences.json"),
-            help="Path to input sentence list (.json or .csv, default: data/sentences.json).",
+            default=None,
+            help="Path to input sentence list (.json or .csv, default: data/sentences.json if present).",
+        )
+        parser.add_argument(
+            "--vocab-audio-dir",
+            type=Path,
+            default=DEFAULT_VOCAB_AUDIO_DIR,
+            help=f"Directory containing downloaded vocabulary audio files (default: {DEFAULT_VOCAB_AUDIO_DIR}).",
         )
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("output/wanikani_sentences.apkg"),
-        help="Output path for the generated Anki package (default: output/wanikani_sentences.apkg).",
+        default=Path("output/wanikani.apkg"),
+        help="Output path for the generated Anki package (default: output/wanikani.apkg).",
     )
     parser.add_argument(
         "--deck-name",
-        default="WaniKani Context Sentences",
-        help="Base Anki deck name (default: 'WaniKani Context Sentences').",
+        default="WaniKani",
+        help="Base Anki deck name (default: 'WaniKani').",
     )
     parser.add_argument(
         "--group-by-level",
         action="store_true",
-        help="Organize cards into hierarchical subdecks by WaniKani level.",
+        default=True,
+        help="Organize cards into Level -> {Kanji, Vocabulary, Sentences} subdecks (always enabled).",
     )
     parser.add_argument(
         "--highlight-vocab",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Highlight target vocabulary word on the front of the card (default: enabled).",
+        help="Highlight target vocabulary word on the Sentences card (default: enabled).",
     )
     parser.add_argument(
         "--media-dir",
         type=Path,
         default=None,
-        help="Optional directory containing audio files referenced by sentence_audio tags.",
+        help="Optional directory containing TTS audio files referenced by sentence_audio or kanji_audio tags.",
     )
 
 
@@ -171,28 +252,28 @@ def build_parser() -> argparse.ArgumentParser:
     """Create the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="wk-export",
-        description="Download WaniKani vocabulary context sentences and generate TTS-ready Anki decks.",
+        description="Download WaniKani Kanji, Vocabulary, and Context Sentences and generate Anki decks.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     download_parser = subparsers.add_parser(
         "download",
-        help="Download vocabulary context sentences from WaniKani API v2 to JSON/CSV.",
+        help="Download Kanji, Vocabulary (with audio), and Sentences from WaniKani API v2.",
     )
     _add_download_arguments(download_parser)
 
     build_parser_sub = subparsers.add_parser(
         "build-deck",
-        help="Generate an Anki .apkg deck from an exported JSON or CSV sentence list.",
+        help="Generate an Anki .apkg deck from exported JSON or CSV files.",
     )
-    _add_build_deck_arguments(build_parser_sub, include_input_arg=True)
+    _add_build_deck_arguments(build_parser_sub, include_input_args=True)
 
     all_parser = subparsers.add_parser(
         "all",
-        help="Download vocabulary context sentences from WaniKani and immediately build the Anki deck.",
+        help="Download Kanji, Vocabulary, and Sentences from WaniKani and immediately build the Anki deck.",
     )
     _add_download_arguments(all_parser)
-    _add_build_deck_arguments(all_parser, include_input_arg=False)
+    _add_build_deck_arguments(all_parser, include_input_args=False)
 
     return parser
 
@@ -200,8 +281,8 @@ def build_parser() -> argparse.ArgumentParser:
 def run_download(
     args: argparse.Namespace,
     client: WaniKaniClient | None = None,
-) -> list[VocabSentenceRecord]:
-    """Execute the `download` step and write JSON and CSV sentence lists."""
+) -> DownloadedData:
+    """Execute the `download` step and write Kanji, Vocabulary, and Sentences files."""
     levels = parse_levels(args.levels)
 
     if client is None:
@@ -213,7 +294,8 @@ def run_download(
             )
         client = WaniKaniClient(api_token=token)
 
-    subjects = client.fetch_vocabulary_subjects(
+    subjects = client.fetch_subjects(
+        subject_types=DEFAULT_SUBJECT_TYPES,
         levels=levels,
         use_cache=not args.no_cache,
         cache_path=args.cache_file,
@@ -226,51 +308,140 @@ def run_download(
             levels=levels,
             unlocked_only=args.unlocked_only,
             min_srs_stage=args.min_srs_stage,
+            subject_types=DEFAULT_SUBJECT_TYPES,
         )
 
-    existing_audio = load_existing_audio_map(args.json_out)
-    if not existing_audio and args.csv_out:
-        existing_audio = load_existing_audio_map(args.csv_out)
+    existing_kanji_audio = load_existing_kanji_audio_map(args.kanji_json_out)
+    if not existing_kanji_audio and args.kanji_csv_out:
+        existing_kanji_audio = load_existing_kanji_audio_map(args.kanji_csv_out)
 
-    records = extract_sentence_records(
+    existing_sentence_audio = load_existing_audio_map(args.json_out)
+    if not existing_sentence_audio and args.csv_out:
+        existing_sentence_audio = load_existing_audio_map(args.csv_out)
+
+    kanji_records = extract_kanji_records(
         subjects=subjects,
         assignments_by_subject=assignments_by_subject,
         filter_by_assignments=filter_by_assignments,
-        existing_audio_by_id=existing_audio,
+        existing_audio_by_id=existing_kanji_audio,
+    )
+    vocab_records = extract_vocab_records(
+        subjects=subjects,
+        assignments_by_subject=assignments_by_subject,
+        filter_by_assignments=filter_by_assignments,
+    )
+    sentence_records = extract_sentence_records(
+        subjects=subjects,
+        assignments_by_subject=assignments_by_subject,
+        filter_by_assignments=filter_by_assignments,
+        existing_audio_by_id=existing_sentence_audio,
     )
 
-    if args.json_out:
-        save_sentences_json(records, args.json_out)
-        print(f"Saved {len(records)} context sentences to {args.json_out}")
-    if args.csv_out:
-        save_sentences_csv(records, args.csv_out)
-        print(f"Saved {len(records)} context sentences to {args.csv_out}")
+    if not args.skip_audio_download and vocab_records:
+        downloaded_paths = client.download_vocab_audios(
+            vocab_records,
+            audio_dir=args.vocab_audio_dir,
+        )
+        print(
+            f"Prepared {len(downloaded_paths)} vocabulary audio files in {args.vocab_audio_dir}"
+        )
 
-    return records
+    if args.kanji_json_out:
+        save_kanji_json(kanji_records, args.kanji_json_out)
+        print(f"Saved {len(kanji_records)} kanji to {args.kanji_json_out}")
+    if args.kanji_csv_out:
+        save_kanji_csv(kanji_records, args.kanji_csv_out)
+        print(f"Saved {len(kanji_records)} kanji to {args.kanji_csv_out}")
+
+    if args.vocab_json_out:
+        save_vocab_json(vocab_records, args.vocab_json_out)
+        print(f"Saved {len(vocab_records)} vocabulary items to {args.vocab_json_out}")
+    if args.vocab_csv_out:
+        save_vocab_csv(vocab_records, args.vocab_csv_out)
+        print(f"Saved {len(vocab_records)} vocabulary items to {args.vocab_csv_out}")
+
+    if args.json_out:
+        save_sentences_json(sentence_records, args.json_out)
+        print(f"Saved {len(sentence_records)} context sentences to {args.json_out}")
+    if args.csv_out:
+        save_sentences_csv(sentence_records, args.csv_out)
+        print(f"Saved {len(sentence_records)} context sentences to {args.csv_out}")
+
+    return DownloadedData(
+        kanji=kanji_records,
+        vocabulary=vocab_records,
+        sentences=sentence_records,
+    )
 
 
 def run_build_deck(
     args: argparse.Namespace,
-    records: list[VocabSentenceRecord] | None = None,
+    data: DownloadedData | None = None,
 ) -> Path:
-    """Execute the `build-deck` step from in-memory records or `--input` file."""
-    if records is None:
-        input_path: Path = args.input
-        if not input_path.exists():
+    """Execute the `build-deck` step from in-memory data or exported JSON/CSV files."""
+    if data is not None:
+        kanji_records = data.kanji
+        vocab_records = data.vocabulary
+        sentence_records = data.sentences
+    else:
+        kanji_records = []
+        vocab_records = []
+        sentence_records = []
+
+        explicit_any = any(
+            x is not None for x in (args.kanji_input, args.vocab_input, args.input)
+        )
+        kanji_path = args.kanji_input if args.kanji_input is not None else (
+            None if explicit_any else Path("data/kanji.json")
+        )
+        vocab_path = args.vocab_input if args.vocab_input is not None else (
+            None if explicit_any else Path("data/vocabulary.json")
+        )
+        sentences_path = args.input if args.input is not None else (
+            None if explicit_any else Path("data/sentences.json")
+        )
+
+        if args.kanji_input is not None and not args.kanji_input.exists():
+            raise FileNotFoundError(f"Kanji list file not found: {args.kanji_input}")
+        if args.vocab_input is not None and not args.vocab_input.exists():
+            raise FileNotFoundError(f"Vocabulary list file not found: {args.vocab_input}")
+        if args.input is not None and not args.input.exists():
+            raise FileNotFoundError(f"Sentence list file not found: {args.input}")
+
+        found_any = False
+        if kanji_path and kanji_path.exists():
+            kanji_records = load_kanji(kanji_path)
+            found_any = True
+        if vocab_path and vocab_path.exists():
+            vocab_records = load_vocab(vocab_path)
+            found_any = True
+        if sentences_path and sentences_path.exists():
+            sentence_records = load_sentences(sentences_path)
+            found_any = True
+
+        if not found_any:
             raise FileNotFoundError(
-                f"Sentence list file not found: {input_path}. Run 'wk-export download' first."
+                "No input data files found (expected data/kanji.json, data/vocabulary.json, "
+                "or data/sentences.json). Run 'wk-export download' first."
             )
-        records = load_sentences(input_path)
 
     output_path = build_anki_deck(
-        records=records,
+        kanji_records=kanji_records,
+        vocab_records=vocab_records,
+        sentence_records=sentence_records,
         output_path=args.output,
         deck_name=args.deck_name,
         group_by_level=args.group_by_level,
         highlight_vocab=args.highlight_vocab,
+        vocab_audio_dir=args.vocab_audio_dir,
         media_dir=args.media_dir,
     )
-    print(f"Built Anki deck with {len(records)} cards at {output_path}")
+    total_cards = len(kanji_records) + len(vocab_records) + len(sentence_records)
+    print(
+        f"Built Anki deck with {total_cards} cards "
+        f"({len(kanji_records)} kanji, {len(vocab_records)} vocab, {len(sentence_records)} sentences) "
+        f"at {output_path}"
+    )
     return output_path
 
 
@@ -285,8 +456,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "build-deck":
             run_build_deck(args)
         elif args.command == "all":
-            records = run_download(args)
-            run_build_deck(args, records=records)
+            downloaded = run_download(args)
+            run_build_deck(args, data=downloaded)
         else:
             parser.print_help()
             return 1
