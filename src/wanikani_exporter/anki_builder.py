@@ -74,7 +74,10 @@ MODEL_FIELDS: list[str] = [
 
 KANJI_FRONT_TEMPLATE = """\
 <div class="wk-card">
-  <div class="wk-badge wk-badge-kanji">WaniKani Level {{Level}}</div>
+  <div class="wk-header">
+    <div class="wk-type-badge wk-type-badge-kanji">KANJI</div>
+    <div class="wk-badge wk-badge-kanji">WaniKani Level {{Level}}</div>
+  </div>
   <div class="kanji-character">{{Kanji}}</div>
 </div>
 """
@@ -115,7 +118,10 @@ KANJI_BACK_TEMPLATE = """\
 
 VOCAB_FRONT_TEMPLATE = """\
 <div class="wk-card">
-  <div class="wk-badge">WaniKani Level {{Level}}</div>
+  <div class="wk-header">
+    <div class="wk-type-badge wk-type-badge-vocab">VOCABULARY</div>
+    <div class="wk-badge wk-badge-vocab">WaniKani Level {{Level}}</div>
+  </div>
   <div class="vocab-word">{{Vocabulary}}</div>
 </div>
 """
@@ -157,7 +163,10 @@ VOCAB_BACK_TEMPLATE = """\
 # Sentences Front plays SentenceAudio for listening focus.
 FRONT_TEMPLATE = """\
 <div class="wk-card">
-  <div class="wk-badge">WaniKani Level {{Level}}</div>
+  <div class="wk-header">
+    <div class="wk-type-badge wk-type-badge-sentence">SENTENCE</div>
+    <div class="wk-badge wk-badge-sentence">WaniKani Level {{Level}}</div>
+  </div>
   {{#SentenceAudio}}
   <div class="sentence-audio">{{SentenceAudio}}</div>
   {{/SentenceAudio}}
@@ -169,7 +178,10 @@ FRONT_TEMPLATE = """\
 # does not auto-replay the Front audio a second time when flipping the card.
 BACK_TEMPLATE = """\
 <div class="wk-card">
-  <div class="wk-badge">WaniKani Level {{Level}}</div>
+  <div class="wk-header">
+    <div class="wk-type-badge wk-type-badge-sentence">SENTENCE</div>
+    <div class="wk-badge wk-badge-sentence">WaniKani Level {{Level}}</div>
+  </div>
   <div class="sentence-ja">{{SentenceJAHighlighted}}</div>
 </div>
 
@@ -217,6 +229,26 @@ CARD_CSS = """\
   margin: 0 auto;
 }
 
+.wk-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.wk-type-badge {
+  display: inline-block;
+  font-size: 16px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #ffffff;
+  background-color: #aa00ff;
+  padding: 5px 18px;
+  border-radius: 9999px;
+}
+
 .wk-badge {
   display: inline-block;
   font-size: 12px;
@@ -224,14 +256,24 @@ CARD_CSS = """\
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: #ffffff;
-  background-color: #a855f7;
-  padding: 3px 10px;
+  background-color: #aa00ff;
+  padding: 3px 12px;
   border-radius: 9999px;
-  margin-bottom: 18px;
 }
 
+.wk-type-badge-kanji,
 .wk-badge-kanji {
-  background-color: #ec4899;
+  background-color: #ff00aa;
+}
+
+.wk-type-badge-vocab,
+.wk-badge-vocab {
+  background-color: #aa00ff;
+}
+
+.wk-type-badge-sentence,
+.wk-badge-sentence {
+  background-color: #0b3d24;
 }
 
 .kanji-character {
@@ -308,7 +350,7 @@ CARD_CSS = """\
   text-align: left;
   background: #ffffff;
   border: 1px solid #e5e7eb;
-  border-left: 4px solid #a855f7;
+  border-left: 4px solid #aa00ff;
   border-radius: 8px;
   padding: 14px 18px;
   font-size: 16px;
@@ -316,7 +358,7 @@ CARD_CSS = """\
 }
 
 .kanji-box {
-  border-left-color: #ec4899;
+  border-left-color: #ff00aa;
 }
 
 .nightMode .vocab-box,
@@ -593,7 +635,7 @@ def _prepare_note_items(
         items.append(
             {
                 "model_id": WANIKANI_KANJI_MODEL_ID,
-                "deck_name": f"{deck_name}::Level {rec.level:02d}::Kanji",
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::01 Kanji",
                 "guid": deterministic_guid(rec.kanji_id),
                 "fields": build_kanji_note_fields(rec),
                 "tags": build_kanji_note_tags(rec),
@@ -604,7 +646,7 @@ def _prepare_note_items(
         items.append(
             {
                 "model_id": WANIKANI_VOCAB_MODEL_ID,
-                "deck_name": f"{deck_name}::Level {rec.level:02d}::Vocabulary",
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::02 Vocabulary",
                 "guid": deterministic_guid(rec.vocab_id),
                 "fields": build_vocab_note_fields(rec),
                 "tags": build_vocab_note_tags(rec),
@@ -615,7 +657,7 @@ def _prepare_note_items(
         items.append(
             {
                 "model_id": WANIKANI_SENTENCE_MODEL_ID,
-                "deck_name": f"{deck_name}::Level {rec.level:02d}::Sentences",
+                "deck_name": f"{deck_name}::Level {rec.level:02d}::03 Sentences",
                 "guid": deterministic_guid(rec.sentence_id),
                 "fields": build_note_fields(rec, highlight_vocab=highlight_vocab),
                 "tags": build_note_tags(rec),

@@ -11,11 +11,13 @@ import zipfile
 
 from wanikani_exporter.anki_builder import (
     BACK_TEMPLATE,
+    CARD_CSS,
     FRONT_TEMPLATE,
     KANJI_BACK_TEMPLATE,
     KANJI_FRONT_TEMPLATE,
     KANJI_MODEL_FIELDS,
     MODEL_FIELDS,
+    VOCAB_FRONT_TEMPLATE,
     VOCAB_MODEL_FIELDS,
     WANIKANI_KANJI_MODEL_ID,
     WANIKANI_SENTENCE_MODEL_ID,
@@ -141,6 +143,16 @@ class TestAnkiBuilder(unittest.TestCase):
         self.assertNotIn("KanjiAudio", KANJI_FRONT_TEMPLATE)
         self.assertIn("{{KanjiAudio}}", KANJI_BACK_TEMPLATE)
         self.assertIn("{{AcceptedReadings}}", KANJI_BACK_TEMPLATE)
+        # Card type & level badges with WaniKani colors
+        self.assertIn(">KANJI<", KANJI_FRONT_TEMPLATE)
+        self.assertIn("wk-badge-kanji", KANJI_FRONT_TEMPLATE)
+        self.assertIn(">VOCABULARY<", VOCAB_FRONT_TEMPLATE)
+        self.assertIn("wk-badge-vocab", VOCAB_FRONT_TEMPLATE)
+        self.assertIn(">SENTENCE<", FRONT_TEMPLATE)
+        self.assertIn("wk-badge-sentence", FRONT_TEMPLATE)
+        self.assertIn("#ff00aa", CARD_CSS)
+        self.assertIn("#aa00ff", CARD_CSS)
+        self.assertIn("#0b3d24", CARD_CSS)
 
         tags = build_kanji_note_tags(rec)
         self.assertEqual(tags, ["wanikani_kanji", "kanji", "wk::level::01", "wk::srs::guru"])
@@ -253,10 +265,10 @@ class TestAnkiBuilder(unittest.TestCase):
 
                     decks_dict = json.loads(decks_str)
                     deck_names = {d["name"] for d in decks_dict.values()}
-                    self.assertIn("WaniKani::Level 01::Kanji", deck_names)
-                    self.assertIn("WaniKani::Level 01::Vocabulary", deck_names)
-                    self.assertIn("WaniKani::Level 01::Sentences", deck_names)
-                    self.assertIn("WaniKani::Level 02::Sentences", deck_names)
+                    self.assertIn("WaniKani::Level 01::01 Kanji", deck_names)
+                    self.assertIn("WaniKani::Level 01::02 Vocabulary", deck_names)
+                    self.assertIn("WaniKani::Level 01::03 Sentences", deck_names)
+                    self.assertIn("WaniKani::Level 02::03 Sentences", deck_names)
                 finally:
                     conn.close()
 

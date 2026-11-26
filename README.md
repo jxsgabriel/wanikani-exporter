@@ -5,9 +5,9 @@ Download **Kanji**, **Vocabulary** (with pronunciation audio), and **Context Sen
 ## Features
 
 - **Per-Level 3-Subdeck Hierarchy**:
-  - `WaniKani::Level XX::Kanji`
-  - `WaniKani::Level XX::Vocabulary`
-  - `WaniKani::Level XX::Sentences`
+  - `WaniKani::Level XX::01 Kanji`
+  - `WaniKani::Level XX::02 Vocabulary`
+  - `WaniKani::Level XX::03 Sentences`
 - **Two-Stage Pipeline**:
   1. `download`: Fetches `kanji`, `vocabulary`, and `kana_vocabulary` from WaniKani API v2, downloads vocabulary pronunciation audio (preferring male `audio/mpeg` → male non-mpeg → female `audio/mpeg` → female non-mpeg), and saves `data/kanji.{json,csv}`, `data/vocabulary.{json,csv}`, and `data/sentences.{json,csv}`.
   2. `build-deck`: Builds a native `.apkg` Anki package from the exported files and local audio directories.
